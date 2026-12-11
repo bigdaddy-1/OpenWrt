@@ -319,19 +319,25 @@ cat >> ./package/base-files/files/etc/sysctl.conf << 'EOF'
 net.ipv4.tcp_congestion_control=bbr
 net.core.default_qdisc=fq
 net.ipv4.tcp_slow_start_after_idle=0
-net.core.rmem_max=16777216
-net.core.wmem_max=16777216
-net.core.rmem_default=262144
-net.core.wmem_default=262144
-net.core.netdev_max_backlog=65536
-net.ipv4.tcp_rmem=4096 262144 16777216
-net.ipv4.tcp_wmem=4096 262144 16777216
-net.ipv4.tcp_mem=16777216 16777216 16777216
+net.core.rmem_max=4194304
+net.core.wmem_max=4194304
+net.core.rmem_default=65536
+net.core.wmem_default=65536
+net.core.netdev_max_backlog=2048
+net.ipv4.tcp_rmem=4096 87380 4194304
+net.ipv4.tcp_wmem=4096 65536 4194304
+net.ipv4.tcp_mem=6144 8192 12288
 net.ipv4.tcp_notsent_lowat=16384
 net.ipv4.tcp_tw_reuse=1
 net.ipv4.tcp_fin_timeout=15
 net.ipv4.conf.all.rp_filter=0
 net.ipv4.conf.default.rp_filter=0
 
+# ZRAM swap tuning
+vm.page-cluster=0
+vm.swappiness=80
+
 EOF
 
+# Spread Wi-Fi copy-engine interrupts ce1/ce2 (ath11k) off CPU0 onto CPU2/CPU3
+sed -i '/^exit 0/i # Spread Wi-Fi copy-engine interrupts ce1/ce2 (ath11k) off CPU0 onto CPU2/CPU3\nfor irq in $(awk '"'"'$NF == "ce1" { sub(":", "", $1); print $1 }'"'"' /proc/interrupts); do echo 4 > /proc/irq/$irq/smp_affinity; done\nfor irq in $(awk '"'"'$NF == "ce2" { sub(":", "", $1); print $1 }'"'"' /proc/interrupts); do echo 8 > /proc/irq/$irq/smp_affinity; done\n' ./package/base-files/files/etc/rc.local
