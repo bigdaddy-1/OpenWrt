@@ -48,7 +48,7 @@ cat > ./sing-box <<\EOF
 
 START=98
 USE_PROCD=1
-EXTRA_COMMANDS="run_instance"
+EXTRA_COMMANDS="run_instance update"
 
 CONFIG_URL=SURL
 SELECTED_MODE="${SELECTED_MODE:-tun}"
@@ -73,35 +73,8 @@ capabilities='cap_dac_override,cap_net_raw,cap_net_bind_service,cap_net_admin'
 
 chown nobody:nogroup "$APPBINARY" 2>/dev/null
 
-check_connectivity() {
-    local target_ip=10.1.1.10
-    local max_attempts=3
-    local attempt=1
-
-    cleanup_nftables
-
-    echo "Testing network connectivity to Zerotier.."
-    
-    while ! ping -c 1 -W 1 "${target_ip}" >/dev/null 2>&1; do
-        if [ "$attempt" -ge "$max_attempts" ]; then
-            echo "ERROR: Failed to connect to Zerotier after ${max_attempts} attempts. Skipping start.."
-            return 1
-        fi
-        echo "Attempt ${attempt}/${max_attempts} to connect to Zerotier failed.."
-        attempt=$((attempt + 1))
-        sleep 3
-    done
-    check_config_update
-    if [ $? -eq 0 ]; then
-        echo "Configuration check successful. Generating nftables rules..."
-        generate_nftables_rules
-        echo "SING-BOX ($SELECTED_MODE) has been successfully started.."
-    else
-        echo "Configuration update failed. Skipping nftables rules generation."
-        echo "SING-BOX ($SELECTED_MODE) has exited.."
-    fi
-}
-
+# One download round: up to 3 attempts. Returns 0 when the remote
+# configuration was fetched; sets CONFIG_CHANGED=1 when the local file changed.
 check_config_update() {
     [ -z "$CONFIG_URL" ] && return 0
 
@@ -110,18 +83,19 @@ check_config_update() {
     local max_retries=3
 
     while [ $retries -lt $max_retries ]; do
-        remote_content_raw=$(wget -qO- --timeout=5 "$CONFIG_URL")
+        remote_content_raw=$(wget -qO- --timeout=5 --tries=1 "$CONFIG_URL")
         if [ -n "$remote_content_raw" ]; then
             break
         else
-            echo "Failed to download configuration. Retrying ($((retries + 1))/$max_retries)..."
             retries=$((retries + 1))
+            [ $retries -ge $max_retries ] && break
+            echo "Failed to download configuration. Retrying ($retries/$max_retries)..."
             sleep 2
         fi
     done
 
     if [ -z "$remote_content_raw" ]; then
-        echo "Failed to download configuration after $max_retries retries. Skipping update."
+        echo "Failed to download configuration after $max_retries retries."
         return 1
     fi
 
@@ -134,12 +108,14 @@ check_config_update() {
         if [ "$local_sha256" != "$remote_sha256" ]; then
             echo "Configuration file changed, updating..."
             echo "$remote_content_raw" >"$CONFIGFILE"
+            CONFIG_CHANGED=1
         else
             echo "No update is necessary, the local file is identical to the remote file..."
         fi
     else
         echo "Configuration file not found, downloading..."
         echo "$remote_content_raw" >"$CONFIGFILE"
+        CONFIG_CHANGED=1
     fi
     return 0
 }
@@ -150,14 +126,16 @@ generate_nftables_rules() {
     cat >"$NFTFILE" <<NFT_EOF
     set localnetwork {
         type ipv4_addr
-        flags interval
-        elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 }
+        flags interval, timeout
+        timeout 1d
+        elements = { 0.0.0.0/8 timeout never, 10.0.0.0/8 timeout never, 100.64.0.0/10 timeout never, 127.0.0.0/8 timeout never, 169.254.0.0/16 timeout never, 172.16.0.0/12 timeout never, 192.168.0.0/16 timeout never, 224.0.0.0/3 timeout never }
     }
 
     set localnetwork6 {
         type ipv6_addr
-        flags interval
-        elements = { fc00::/7, ff00::/8, fe80::/10, 2002::/16, ::/127, 2001::/32, 2001:db8::/32, 100::/64, 64:ff9b::/96, ::ffff:0.0.0.0/96 }
+        flags interval, timeout
+        timeout 1d
+        elements = { fc00::/7 timeout never, ff00::/8 timeout never, fe80::/10 timeout never, 2002::/16 timeout never, ::/127 timeout never, 2001::/32 timeout never, 2001:db8::/32 timeout never, 100::/64 timeout never, 64:ff9b::/96 timeout never, ::ffff:0.0.0.0/96 timeout never }
     }
 
     chain proxy_prerouting {
@@ -329,12 +307,47 @@ cleanup_nftables() {
     rm -f ${nft_path} >/dev/null 2>&1
 }
 
+# procd instance "update": download now, then every 60 seconds until it
+# succeeds once. Restart the service only if the configuration changed, or if
+# the service was waiting for a missing configuration ($1 = start).
+update() {
+    exec 1000>&-
+    CONFIG_CHANGED=0
+    until check_config_update; do
+        if [ -s "$CONFIGFILE" ]; then
+            echo "Keeping local configuration. Will retry every 60 seconds.."
+        else
+            echo "ERROR: $CONFIGFILE is missing. Will retry every 60 seconds.."
+        fi
+        sleep 60
+    done
+    if [ -s "$CONFIGFILE" ] && { [ "$CONFIG_CHANGED" -eq 1 ] || [ "$1" = start ]; }; then
+        echo "Restarting SING-BOX ($SELECTED_MODE) to apply the configuration.."
+        ubus call rc init '{"name":"sing-box","action":"restart"}'
+    fi
+}
+
 start_service() {
-    check_connectivity || return
-    procd_open_instance
-    procd_set_param respawn 3600 5 10
-    procd_set_param netdev "$ZT_INTERFACE"
-    procd_set_param command /etc/init.d/sing-box run_instance
+    local wait_config=
+    cleanup_nftables
+    if [ -s "$CONFIGFILE" ]; then
+        echo "Using local configuration. Generating nftables rules..."
+        generate_nftables_rules
+        procd_open_instance
+        procd_set_param respawn 3600 5 10
+        procd_set_param netdev "$ZT_INTERFACE"
+        procd_set_param command /etc/init.d/sing-box run_instance
+        procd_set_param stdout 1
+        procd_set_param stderr 1
+        procd_close_instance
+        echo "SING-BOX ($SELECTED_MODE) has been successfully started.."
+    else
+        wait_config=start
+        echo "ERROR: $CONFIGFILE is missing. SING-BOX will start after it is downloaded.."
+    fi
+
+    procd_open_instance update
+    procd_set_param command /etc/init.d/sing-box update $wait_config
     procd_set_param stdout 1
     procd_set_param stderr 1
     procd_close_instance
@@ -369,33 +382,25 @@ cat > ./mosdns <<\EOF
 
 START=99
 USE_PROCD=1
+EXTRA_COMMANDS="update"
 
 APPBINARY=/usr/bin/mosdns
 DIRECTORY=/etc/mosdns
 CONFIGFILE=$DIRECTORY/config.yaml
+RULE_FILES="direct-list.txt apple-cn.txt cn.txt private.txt"
 capabilities='cap_net_bind_service,cap_net_admin'
 
 chown network:nogroup "$APPBINARY" 2>/dev/null
 
-check_connectivity() {
-    local target_ip=10.1.1.10
-    local max_attempts=3
-    local attempt=1
-
-    echo "Testing network connectivity to Zerotier.."
-
-    while ! ping -c 1 -W 1 "$target_ip" >/dev/null 2>&1; do
-        if [ "$attempt" -ge "$max_attempts" ]; then
-            echo "ERROR: Failed to connect to Zerotier after ${max_attempts} attempts. Skipping start.."
-            return 1
-        fi
-        echo "Attempt ${attempt}/${max_attempts} to connect to Zerotier failed.."
-        attempt=$((attempt + 1))
-        sleep 3
+files_ready() {
+    local name
+    for name in $RULE_FILES; do
+        [ -s "$DIRECTORY/$name" ] || return 1
     done
-    check_files
 }
 
+# One download round: up to 3 attempts. Returns 0 only when every file was
+# fetched; sets FILES_CHANGED=1 when a file was replaced.
 check_files() {
     local rules="https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/"
     local geoip="https://raw.githubusercontent.com/Loyalsoldier/geoip/release/text/"
@@ -404,26 +409,33 @@ check_files() {
     download() {
         local name="$1"
         local base="$2"
-        local path="/tmp/$name"
+        local path="$DIRECTORY/$name"
         local tmp="$path.download.$attempt"
         local fetch="SURL2/convert/_start_/${base}${name}/_end_/${name}?type=plain-text&target=plain-text&del=true"
 
         if wget -q --timeout=30 --tries=1 -O "$tmp" "$fetch" && [ -s "$tmp" ]; then
-            mv "$tmp" "$path"
-            chmod 644 "$path"
+            if [ -f "$path" ] && [ "$(sha256sum <"$tmp" | awk '{print $1}')" = "$(sha256sum <"$path" | awk '{print $1}')" ]; then
+                rm -f "$tmp"
+                echo "$name is identical to the local file, no update is necessary."
+            else
+                mv "$tmp" "$path"
+                chmod 644 "$path"
+                FILES_CHANGED=1
+                echo "$name changed, updated."
+            fi
             return 0
         fi
         rm -f "$tmp"
         if [ -s "$path" ]; then
             echo "Download failed for $name, keeping existing file."
-            return 0
+        else
+            echo "Failed to download $name"
         fi
-        echo "Failed to download $name"
         return 1
     }
 
     umask 022
-    while [ "$attempt" -le 3 ]; do
+    while :; do
         local failed=0 name
         for name in direct-list.txt apple-cn.txt; do
             download "$name" "$rules" || failed=1
@@ -435,23 +447,52 @@ check_files() {
             echo "File download operation completed."
             return 0
         fi
+        [ "$attempt" -ge 3 ] && return 1
         echo "Download attempt $attempt failed. Retrying in 3 seconds..."
         attempt=$((attempt + 1))
         sleep 3
     done
-    echo "ERROR: required mosdns files are missing."
-    return 1
+}
+
+# procd instance "update": download now, then every 60 seconds until it
+# succeeds once. Restart the service only if a file changed, or if the
+# service was waiting for missing files ($1 = start).
+update() {
+    exec 1000>&-
+    FILES_CHANGED=0
+    until check_files; do
+        if files_ready; then
+            echo "Download failed, using existing local files in $DIRECTORY. Will retry every 60 seconds.."
+        else
+            echo "ERROR: required mosdns files are missing. Will retry every 60 seconds.."
+        fi
+        sleep 60
+    done
+    if [ "$FILES_CHANGED" -eq 1 ] || [ "$1" = start ]; then
+        echo "Restarting MOS-DNS to apply the downloaded files.."
+        ubus call rc init '{"name":"mosdns","action":"restart"}'
+    fi
 }
 
 start_service() {
-    check_connectivity || return
-    procd_open_instance
-    procd_set_param command capsh --caps="${capabilities}+eip" -- -c "capsh --user=network --addamb='${capabilities}' -- -c '$APPBINARY start -d $DIRECTORY -c $CONFIGFILE'"
+    local wait_files=
+    if files_ready; then
+        procd_open_instance
+        procd_set_param command capsh --caps="${capabilities}+eip" -- -c "capsh --user=network --addamb='${capabilities}' -- -c '$APPBINARY start -d $DIRECTORY -c $CONFIGFILE'"
+        procd_set_param stdout 1
+        procd_set_param stderr 1
+        procd_close_instance
+        echo "MOS-DNS service has been successfully started."
+    else
+        wait_files=start
+        echo "ERROR: required mosdns files are missing. MOS-DNS will start after they are downloaded.."
+    fi
 
+    procd_open_instance update
+    procd_set_param command /etc/init.d/mosdns update $wait_files
     procd_set_param stdout 1
     procd_set_param stderr 1
     procd_close_instance
-    echo "MOS-DNS service has been successfully started."
 }
 
 restart() {

@@ -185,15 +185,15 @@ plugins:
     type: ip_set
     args:
       files:
-        - /tmp/cn.txt
-        - /tmp/private.txt
+        - /etc/mosdns/cn.txt
+        - /etc/mosdns/private.txt
 
   - tag: 'DIRECT'
     type: domain_set
     args:
       files:
-        - /tmp/direct-list.txt
-        - /tmp/apple-cn.txt
+        - /etc/mosdns/direct-list.txt
+        - /etc/mosdns/apple-cn.txt
 
   - tag: 'cache.local'
     type: cache
@@ -273,7 +273,7 @@ plugins:
       - exec: $cache.local
       - matches: "!has_resp"
         exec: $cndns
-      - exec: nftset inet,fw4,localnetwork,ipv4_addr,24 inet,fw4,localnetwork6,ipv6_addr,64
+      - exec: nftset inet,fw4,localnetwork,ipv4_addr,32 inet,fw4,localnetwork6,ipv6_addr,128
       - exec: accept
 
   - tag: 'remote'
