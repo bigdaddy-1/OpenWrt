@@ -339,5 +339,3 @@ vm.swappiness=80
 
 EOF
 
-# Spread Wi-Fi copy-engine interrupts ce1/ce2 (ath11k) off CPU0 onto CPU2/CPU3
-sed -i '/^exit 0/i # Spread Wi-Fi copy-engine interrupts ce1/ce2 (ath11k) off CPU0 onto CPU2/CPU3\nfor irq in $(awk '"'"'$NF == "ce1" { sub(":", "", $1); print $1 }'"'"' /proc/interrupts); do echo 4 > /proc/irq/$irq/smp_affinity; done\nfor irq in $(awk '"'"'$NF == "ce2" { sub(":", "", $1); print $1 }'"'"' /proc/interrupts); do echo 8 > /proc/irq/$irq/smp_affinity; done\n' ./package/base-files/files/etc/rc.local
