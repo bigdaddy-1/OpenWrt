@@ -58,6 +58,7 @@ mv ./ttyd ./feeds/packages/utils/ttyd/files/ttyd.config
 zerotier_version=$(curl -fsL 'https://api.github.com/repos/zerotier/ZeroTierOne/releases/latest' | jq -r '.tag_name' | sed 's/v//')
 zerotier_hash=$(curl -fsL https://codeload.github.com/zerotier/ZeroTierOne/tar.gz/$zerotier_version | sha256sum | awk '{print $1}')
 sed -i 's/START=.*/START=97/g' ./feeds/packages/net/zerotier/files/etc/init.d/zerotier
+sed -i '/procd_set_param command/a \	procd_set_param group nogroup' ./feeds/packages/net/zerotier/files/etc/init.d/zerotier
 sed -i "s/PKG_VERSION:=.*/PKG_VERSION:=$zerotier_version/g" ./feeds/packages/net/zerotier/Makefile
 sed -i "s/PKG_HASH:=.*/PKG_HASH:=$zerotier_hash/g" ./feeds/packages/net/zerotier/Makefile
 sed -i 's/\.\.\/\.\./$(TOPDIR)\/feeds\/luci/g' ./package/luci-data/applications/luci-app-zerotier/Makefile
