@@ -217,28 +217,11 @@ plugins:
   - tag: 'cndns'
     type: forward
     args:
-      concurrent: 3
+      concurrent: 2
       upstreams:
         - tag: dns.cn
           addr: 223.5.5.5
         - addr: 119.29.29.29
-        - addr: 114.114.114.114
-
-  - tag: 'dns'
-    type: forward
-    args:
-      concurrent: 3
-      upstreams:
-        - tag: dns.kr
-          addr: udp://10.1.1.10
-        - addr: udp://10.1.1.11
-        - addr: udp://10.1.1.12
-        - tag: dns.jp
-          addr: udp://10.1.1.20
-        - addr: udp://10.1.1.21
-        - tag: dns.us
-          addr: udp://10.1.1.30
-        - addr: udp://10.1.1.31
 
   - tag: 'doh'
     type: forward
@@ -251,14 +234,6 @@ plugins:
         - tag: google
           addr: https://dns.google/dns-query
           dial_addr: 8.8.8.8
-
-  - tag: 'fallback'
-    type: fallback
-    args:
-      primary: dns
-      secondary: doh
-      threshold: 300
-      always_standby: true
 
   - tag: 'lookup'
     type: sequence
@@ -283,7 +258,7 @@ plugins:
       - exec: $cache.remote
       - matches: has_resp
         exec: accept
-      - exec: $fallback
+      - exec: $doh
       - matches: resp_ip $CNIPS
         exec: goto local
       - exec: accept
