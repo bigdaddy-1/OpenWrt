@@ -78,45 +78,51 @@ chown nobody:nogroup "$APPBINARY" 2>/dev/null
 check_config_update() {
     [ -z "$CONFIG_URL" ] && return 0
 
-    local remote_content_raw
+    local tmpfile="/tmp/sing-box.config.tmp"
     local retries=0
     local max_retries=3
+    local downloaded=0
+    local remote_sha256 check_err
 
     while [ $retries -lt $max_retries ]; do
-        remote_content_raw=$(wget -qO- --timeout=5 --tries=1 "$CONFIG_URL")
-        if [ -n "$remote_content_raw" ]; then
+        if wget -qO "$tmpfile" --timeout=5 --tries=1 "$CONFIG_URL" && [ -s "$tmpfile" ]; then
+            downloaded=1
             break
-        else
-            retries=$((retries + 1))
-            [ $retries -ge $max_retries ] && break
-            echo "Failed to download configuration. Retrying ($retries/$max_retries)..."
-            sleep 2
         fi
+        retries=$((retries + 1))
+        [ $retries -ge $max_retries ] && break
+        echo "Failed to download configuration. Retrying ($retries/$max_retries)..."
+        sleep 2
     done
 
-    if [ -z "$remote_content_raw" ]; then
+    if [ "$downloaded" -ne 1 ]; then
         echo "Failed to download configuration after $max_retries retries."
+        rm -f "$tmpfile"
         return 1
     fi
 
-    local remote_sha256=$(echo "$remote_content_raw" | sha256sum | awk '{print $1}')
+    remote_sha256=$(sha256sum "$tmpfile" | awk '{print $1}')
+    if [ -f "$CONFIGFILE" ] && [ "$(sha256sum "$CONFIGFILE" | awk '{print $1}')" = "$remote_sha256" ]; then
+        echo "No update is necessary, the local file is identical to the remote file..."
+        rm -f "$tmpfile"
+        return 0
+    fi
+
+    if ! check_err=$("$APPBINARY" check -c "$tmpfile" 2>&1); then
+        echo "ERROR: downloaded configuration failed validation, keeping local configuration."
+        [ -n "$check_err" ] && echo "$check_err"
+        rm -f "$tmpfile"
+        return 1
+    fi
 
     if [ -f "$CONFIGFILE" ]; then
-        local local_content=$(cat "$CONFIGFILE")
-        local local_sha256=$(echo "$local_content" | sha256sum | awk '{print $1}')
-
-        if [ "$local_sha256" != "$remote_sha256" ]; then
-            echo "Configuration file changed, updating..."
-            echo "$remote_content_raw" >"$CONFIGFILE"
-            CONFIG_CHANGED=1
-        else
-            echo "No update is necessary, the local file is identical to the remote file..."
-        fi
+        echo "Configuration file changed, updating..."
     else
         echo "Configuration file not found, downloading..."
-        echo "$remote_content_raw" >"$CONFIGFILE"
-        CONFIG_CHANGED=1
     fi
+    chmod 644 "$tmpfile"
+    mv -f "$tmpfile" "$CONFIGFILE"
+    CONFIG_CHANGED=1
     return 0
 }
 
@@ -200,6 +206,9 @@ NFT_EOF
 NFT_EOF
     if [ "$SELECTED_MODE" == "tun" ]; then
         cat >>"$NFTFILE" <<NFT_EOF
+        ip daddr @localnetwork return
+        ip6 daddr @localnetwork6 return
+        oifname "$ZT_INTERFACE" return
         meta l4proto tcp jump nat_redir
 NFT_EOF
     fi
@@ -330,7 +339,7 @@ update() {
 start_service() {
     local wait_config=
     cleanup_nftables
-    if [ -s "$CONFIGFILE" ]; then
+    if [ -s "$CONFIGFILE" ] && "$APPBINARY" check -c "$CONFIGFILE" >/dev/null 2>&1; then
         echo "Using local configuration. Generating nftables rules..."
         generate_nftables_rules
         procd_open_instance
@@ -343,7 +352,11 @@ start_service() {
         echo "SING-BOX ($SELECTED_MODE) has been successfully started.."
     else
         wait_config=start
-        echo "ERROR: $CONFIGFILE is missing. SING-BOX will start after it is downloaded.."
+        if [ -s "$CONFIGFILE" ]; then
+            echo "ERROR: $CONFIGFILE failed validation. SING-BOX will start after a valid configuration is downloaded.."
+        else
+            echo "ERROR: $CONFIGFILE is missing. SING-BOX will start after it is downloaded.."
+        fi
     fi
 
     procd_open_instance update
