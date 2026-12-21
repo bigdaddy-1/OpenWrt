@@ -412,21 +412,21 @@ files_ready() {
     done
 }
 
-# One download round: up to 3 attempts. Returns 0 only when every file was
-# fetched; sets FILES_CHANGED=1 when a file was replaced.
+# Download every rule file, retrying each failed file up to 3 times.
+# Returns 0 only when every file was fetched; sets FILES_CHANGED=1 when a
+# file was replaced.
 check_files() {
     local rules="https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/"
     local geoip="https://raw.githubusercontent.com/Loyalsoldier/geoip/release/text/"
-    local attempt=1
 
     download() {
         local name="$1"
         local base="$2"
         local path="$DIRECTORY/$name"
-        local tmp="$path.download.$attempt"
+        local tmp="$path.tmp"
         local fetch="SURL2/convert/_start_/${base}${name}/_end_/${name}?type=plain-text&target=plain-text&del=true"
 
-        if wget -q --timeout=30 --tries=1 -O "$tmp" "$fetch" && [ -s "$tmp" ]; then
+        if wget -q --compression=auto --connect-timeout=15 --read-timeout=60 --tries=3 --waitretry=3 -O "$tmp" "$fetch" && [ -s "$tmp" ]; then
             if [ -f "$path" ] && [ "$(sha256sum <"$tmp" | awk '{print $1}')" = "$(sha256sum <"$path" | awk '{print $1}')" ]; then
                 rm -f "$tmp"
                 echo "$name is identical to the local file, no update is necessary."
@@ -447,24 +447,17 @@ check_files() {
         return 1
     }
 
+    local failed=0 name
+
     umask 022
-    while :; do
-        local failed=0 name
-        for name in direct-list.txt apple-cn.txt; do
-            download "$name" "$rules" || failed=1
-        done
-        for name in cn.txt private.txt; do
-            download "$name" "$geoip" || failed=1
-        done
-        if [ "$failed" -eq 0 ]; then
-            echo "File download operation completed."
-            return 0
-        fi
-        [ "$attempt" -ge 3 ] && return 1
-        echo "Download attempt $attempt failed. Retrying in 3 seconds..."
-        attempt=$((attempt + 1))
-        sleep 3
+    for name in direct-list.txt apple-cn.txt; do
+        download "$name" "$rules" || failed=1
     done
+    for name in cn.txt private.txt; do
+        download "$name" "$geoip" || failed=1
+    done
+    [ "$failed" -eq 0 ] || return 1
+    echo "File download operation completed."
 }
 
 # procd instance "update": download now, then every 60 seconds until it
@@ -472,6 +465,7 @@ check_files() {
 # service was waiting for missing files ($1 = start).
 update() {
     exec 1000>&-
+    rm -f "$DIRECTORY"/*.tmp
     FILES_CHANGED=0
     until check_files; do
         if files_ready; then
